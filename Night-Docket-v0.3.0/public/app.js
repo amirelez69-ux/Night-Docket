@@ -1,0 +1,123 @@
+'use strict';
+const $=s=>document.querySelector(s), app=$('#app');
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let pass=null,state=null,signature='',clockOffset=0,polling=false,busy=false,toastTimer,epoch=0;
+let draft={suspect:'',motive:'',evidence:[],message:'',notes:''};
+const noteKey=()=>state?'night-docket-notes:'+state.caseId+':'+state.me:null;
+function restoreNotes(){try{draft.notes=localStorage.getItem(noteKey())||'';}catch{draft.notes='';}}
+function saveNotes(value){draft.notes=value;try{localStorage.setItem(noteKey(),value);}catch{}}
+try{pass=JSON.parse(localStorage.getItem('night-docket-pass'));}catch{}
+function toast(message){$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),4500);}
+async function api(action,body={}){const response=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...pass,...body})});const data=await response.json();if(!response.ok)throw Object.assign(new Error(data.error||'Request failed.'),{status:response.status});return data;}
+let catalogCache=[];
+function caseOptions(catalog,selection='random',played=[]){
+  return '<option value="random" '+(selection==='random'?'selected':'')+'>Surprise me (unplayed first)</option>'+catalog.map(c=>'<option value="'+esc(c.id)+'" '+(selection===c.id?'selected':'')+'>'+esc(c.number+' — '+c.title)+(c.outcomes>1?' ('+c.outcomes+' outcomes)':'')+(played.includes(c.id)?' · played':'')+'</option>').join('');
+}
+async function loadCatalog(){
+  try{const response=await fetch('/api/catalog');if(!response.ok)throw Error();catalogCache=(await response.json()).catalog;const select=$('#intro-case');if(select){select.innerHTML=caseOptions(catalogCache,select.value);}}catch{}
+}
+function showIntro(){
+  state=null;signature='';$('#leave').classList.add('hidden');app.replaceChildren($('#intro').content.cloneNode(true));
+  const code=new URLSearchParams(location.search).get('room');if(code)$('#code').value=code;
+  $('#intro-case').innerHTML=caseOptions(catalogCache);if(!catalogCache.length)loadCatalog();
+  $('#solo').onclick=()=>enter('create',{solo:true,selection:$('#intro-case').value});
+  $('#create').onclick=()=>enter('create',{selection:$('#intro-case').value});
+  $('#join-form').onsubmit=e=>{e.preventDefault();enter('join',{code:$('#code').value.trim().toUpperCase()});};
+}
+async function enter(action,extra={}){
+  if(busy)return;const name=$('#name').value.trim();if(!name){toast('Enter your detective name.');$('#name').focus();return;}
+  busy=true;try{const data=await api(action,{name,...extra});pass={code:data.state.code,token:data.token};localStorage.setItem('night-docket-pass',JSON.stringify(pass));epoch++;accept(data.state);}catch(e){toast(e.message);}finally{busy=false;}
+}
+function leave(){epoch++;pass=null;state=null;signature='';draft={suspect:'',motive:'',evidence:[],message:'',notes:''};localStorage.removeItem('night-docket-pass');showIntro();}
+$('#leave').onclick=()=>{if(confirm('Leave this investigation? Your saved detective pass will be removed from this browser.'))leave();};
+async function act(action,data={}){
+  if(busy||!pass)return;busy=true;const started=++epoch;
+  try{const result=await api(action,data);if(epoch!==started)return;if(action==='message')draft.message='';if(action==='reset')draft={suspect:'',motive:'',evidence:[],message:'',notes:''};accept(result.state,true);}
+  catch(e){toast(e.message);}finally{busy=false;}
+}
+async function poll(){
+  if(!pass||polling||busy)return;polling=true;const started=epoch;
+  try{const result=await api('state');if(epoch===started&&!busy)accept(result.state);}
+  catch(e){if(epoch===started){if(e.status===403||e.status===404){leave();toast(e.message);}else if($('#connection'))$('#connection').textContent='Reconnecting to station…';}}
+  finally{polling=false;}
+}
+function accept(next,force=false){
+  clockOffset=next.serverTime-Date.now();const sig=JSON.stringify({...next,serverTime:0});
+  if(sig===signature&&!force){updateClock();if($('#connection'))$('#connection').textContent='';return;}
+  const oldCase=state?.caseId;
+  state=next;signature=sig;if(oldCase!==next.caseId){draft={suspect:'',motive:'',evidence:[],message:'',notes:''};restoreNotes();}render();
+}
+const roster=()=>'<div class="roster">'+state.players.map(p=>'<div class="person"><span>'+esc(p.name)+(p.id===state.me?' (you)':'')+'</span><small>'+ (p.submitted?'VERDICT FILED':p.ready?'READY ✓':p.host?'HOST':'DETECTIVE')+'</small></div>').join('')+'</div>';
+const caseHeader=()=>'<div class="game-head"><div><p class="eyebrow">CASE FILE '+esc(state.case.number)+' / '+esc(state.case.genre)+'</p><h2>'+esc(state.case.title)+'</h2><div class="date">'+esc(state.case.date)+'</div></div><div style="text-align:right"><div class="room-code">'+esc(state.code)+'</div><div class="clock" id="clock"></div><div class="connection" id="connection" aria-live="polite"></div></div></div>';
+const suspectList=()=>'<div class="suspects">'+state.case.suspects.map(s=>'<article class="suspect"><b>'+esc(s.name)+'</b><small>'+esc(s.role)+'</small><p>'+esc(s.detail)+'</p></article>').join('')+'</div>';
+function lobby(){return caseHeader()+'<div class="lobby stack"><section class="paper"><div class="stamp">CASE PENDING</div><h2>Assemble your detectives</h2><p>Share this room code with friends. Up to five players can investigate together; the host can start at any time.</p><div class="room-code">'+esc(state.code)+'</div><div class="actions"><button class="secondary" id="copy">Copy invitation</button></div><div class="case-picker"><h3>Case archive</h3>'+(state.host?'<label for="case-picker">Select a file</label><select id="case-picker">'+caseOptions(state.catalog,state.selection,state.played)+'</select>':'')+'<div class="selected-case"><b>'+esc(state.case.number)+' / '+esc(state.case.title)+'</b><p>'+esc(state.case.genre)+'</p><p>'+esc(state.case.briefing)+'</p></div><p class="small">Surprise me prioritizes mysteries not yet played in this room.</p></div><h3 style="margin-top:24px">Detectives ('+state.players.length+'/5)</h3>'+roster()+'<div class="actions">'+(state.host?'<button class="primary" data-act="start">Start investigation →</button>':'<span>Waiting for the host to start the case…</span>')+'</div></section><section class="panel"><h3>How to investigate</h3><ol class="rule-list"><li>Three six-minute rounds reveal different leads. All detectives must vote ready to move on early.</li><li>Share your clues or question your friends in voice chat or the case discussion.</li><li>Choose a suspect, motive, and two pieces of evidence before the verdict timer runs out.</li><li>Correct deductions earn the most points. A fast, correct suspect and motive earn a bonus.</li></ol></section></div>';}
+const known=()=>[...new Map([...state.clues,...state.shared].map(c=>[c.id,c])).values()];
+function evidenceCard(c,isPrivate){
+  const shared=state.shared.find(x=>x.id===c.id);
+  return '<article class="clue"><div class="label">'+(shared?'Shared by '+esc(shared.by):'Private lead')+'</div><h4>'+esc(c.title)+'</h4><p>'+esc(c.body)+'</p>'+(isPrivate&&!shared?'<button class="secondary" data-share="'+esc(c.id)+'">Share with room</button>':'')+'</article>';
+}
+function evidence(){
+  return '<section class="paper"><div class="evidence-header"><h3>Your evidence</h3>'+(state.players.length>1&&state.clues.some(c=>!state.shared.some(x=>x.id===c.id))?'<button id="share-all" class="secondary">Share all</button>':'')+'</div><p class="small">Private leads remain yours until you share them.</p><div class="evidence-list">'+state.clues.map(c=>evidenceCard(c,true)).join('')+'</div><h3 style="margin-top:25px">Shared evidence</h3><div class="evidence-list">'+(state.shared.length?state.shared.map(c=>evidenceCard(c,false)).join(''):'<p>No leads have been shared yet.</p>')+'</div></section>';
+}
+function briefing(){return '<aside class="case-file paper"><div class="stamp">CASE BRIEFING</div><p class="brief">'+esc(state.case.briefing)+'</p><h3>Suspect dossier</h3>'+suspectList()+'</aside>';}
+function notebook(){return '<section class="notebook panel"><div class="notebook-title"><h3>Detective notes</h3><span>PRIVATE</span></div><label class="sr-only" for="notes">Private detective notes</label><textarea id="notes" maxlength="12000" placeholder="Suspects, alibis, contradictions…">'+esc(draft.notes)+'</textarea><p class="note-caption">Saved on this device · carries across rounds</p></section>';}
+function readyPanel(){const me=state.players.find(p=>p.id===state.me),count=state.players.filter(p=>p.ready).length;return '<div class="ready-panel"><div><strong>'+count+' / '+state.players.length+' detectives ready</strong><p>Everyone must agree to advance early. Otherwise the clock decides.</p></div><button id="ready" class="primary '+(me.ready?'voted':'')+'">'+(me.ready?'✓ Ready — undo':state.round===state.case.roundCount-1?'Ready for verdict':'Ready for next round')+'</button></div>';}
+function sidebar(){
+  return '<aside class="stack side-tools">'+notebook()+'<section class="panel"><h3>Detectives</h3>'+roster()+'</section><section class="panel"><h3>Case discussion</h3><p class="muted" style="font-size:13px">Ask another detective a question or compare your leads.</p><div class="chat" id="chat-log">'+(state.messages.length?state.messages.map(m=>'<div class="msg"><b>'+esc(m.name)+'</b>'+esc(m.text)+'</div>').join(''):'<p class="muted">No messages yet.</p>')+'</div><form class="chat-form" id="chat-form"><input id="message" maxlength="400" placeholder="Ask a question…" aria-label="Case discussion message" value="'+esc(draft.message)+'"><button>Send</button></form></section><section class="panel"><h3>Scoring</h3><p class="muted" style="font-size:13px">Suspect +5 · Motive +3<br>Each key clue +2 · Speed up to +4</p></section></aside>';
+}
+function roundPage(){
+  const round=state.rounds[state.round];
+  return caseHeader()+'<div class="round-nav">'+state.rounds.map((r,i)=>'<span class="'+(i===state.round?'active':'')+'">'+(i+1)+' / '+esc(r.title)+'</span>').join('')+Array.from({length:state.case.roundCount-state.rounds.length},(_,i)=>'<span>Round '+(state.rounds.length+i+1)+'</span>').join('')+'</div><div class="game-grid investigation-grid">'+briefing()+'<div class="stack"><section class="paper"><div class="stamp">ROUND '+(state.round+1)+'</div><h2>'+esc(round.title)+'</h2><p class="brief">'+esc(round.public)+'</p><p><b>Question:</b> '+esc(round.prompt)+'</p>'+(state.round>0?'<details class="round-history"><summary>Previous scene reports</summary>'+state.rounds.slice(0,-1).map(r=>'<p><b>'+esc(r.title)+':</b> '+esc(r.public)+'</p>').join('')+'</details>':'') +readyPanel()+'</section>'+evidence()+'</div>'+sidebar()+'</div>';
+}
+function verdict(){
+  const s=state.case.suspects,m=state.case.motives;
+  const form=state.answer?'<div class="waiting"><h3>Verdict filed.</h3><p>Waiting for the other detectives or the deadline. Your answer is locked.</p></div>':'<form id="verdict-form"><label for="suspect">'+esc(state.case.question||'Who is responsible?')+'</label><select required id="suspect"><option value="">Choose a suspect</option>'+s.map(x=>'<option value="'+esc(x.id)+'" '+(draft.suspect===x.id?'selected':'')+'>'+esc(x.name)+'</option>').join('')+'</select><label for="motive">Why?</label><select required id="motive"><option value="">Choose a motive</option>'+m.map(x=>'<option value="'+esc(x.id)+'" '+(draft.motive===x.id?'selected':'')+'>'+esc(x.label)+'</option>').join('')+'</select><label>Which two pieces of evidence prove it?</label>'+known().map(c=>'<label class="check"><input type="checkbox" name="evidence" value="'+esc(c.id)+'" '+(draft.evidence.includes(c.id)?'checked':'')+'><span><b>'+esc(c.title)+'</b><br>'+esc(c.body)+'</span></label>').join('')+'<div class="actions"><button class="primary">File final verdict →</button></div></form>';
+  return caseHeader()+'<div class="game-grid investigation-grid">'+briefing()+'<div class="stack"><section class="paper"><div class="stamp">FINAL VERDICT</div><h2>Make your accusation</h2><p>File your best deduction. You cannot revise it afterward.</p>'+form+'</section>'+evidence()+'</div>'+sidebar()+'</div>';
+}
+function results(){
+  const sol=state.solution,s=state.case.suspects.find(x=>x.id===sol.suspect),m=state.case.motives.find(x=>x.id===sol.motive);
+  return caseHeader()+'<div class="game-grid"><div class="stack"><section class="paper"><div class="stamp">CASE CLOSED</div><h2>'+esc(s.name)+'</h2><p class="brief">'+esc(m.label)+'</p><p>'+esc(sol.explanation)+'</p><h3>Key evidence</h3><div class="evidence-list">'+sol.evidenceDetails.map(c=>'<article class="clue"><h4>'+esc(c.title)+'</h4><p>'+esc(c.body)+'</p></article>').join('')+'</div></section><section class="panel"><h3>Final standings</h3>'+state.scores.map((x,i)=>'<div class="score"><div><b>'+ (i===0?'★ ':'')+esc(x.name)+'</b><p>'+(x.answer?'Suspect '+(x.correctSuspect?'✓':'✗')+' / Motive '+(x.correctMotive?'✓':'✗')+' / Evidence '+x.evidence+'/2 / Speed +'+x.speed:'No verdict filed')+'</p></div><strong>'+x.total+'</strong></div>').join('')+'</section></div><aside class="panel"><h3>Investigation complete</h3><p>Reopen the lobby to select another case. Surprise me prioritizes files not yet played in this room.</p>'+(state.host?'<button class="dark-button" data-act="reset">Reopen lobby</button>':'<p class="muted">The host can reopen the lobby.</p>')+'</aside></div>';
+}
+function render(){
+  const focus=document.activeElement?.id;const focusEl=focus?document.getElementById(focus):null;const selection=['message','notes'].includes(focus)?[focusEl.selectionStart,focusEl.selectionEnd]:null;const noteScroll=$('#notes')?.scrollTop||0;
+  const chat=$('#chat-log'),atBottom=!chat||chat.scrollHeight-chat.scrollTop-chat.clientHeight<45,scroll=chat?.scrollTop||0;
+  $('#leave').classList.remove('hidden');
+  app.innerHTML=state.phase==='lobby'?lobby():state.phase==='round'?roundPage():state.phase==='verdict'?verdict():results();
+  app.querySelectorAll('[data-act]').forEach(btn=>btn.onclick=()=>act(btn.dataset.act));
+  if($('#case-picker'))$('#case-picker').onchange=e=>act('select',{selection:e.target.value});
+  if($('#ready'))$('#ready').onclick=()=>act('ready',{caseId:state.caseId,round:state.round,ready:!state.players.find(p=>p.id===state.me).ready});
+  if($('#notes')){$('#notes').oninput=e=>saveNotes(e.target.value);$('#notes').scrollTop=noteScroll;}
+  app.querySelectorAll('[data-share]').forEach(btn=>btn.onclick=()=>act('share',{id:btn.dataset.share}));
+  if($('#share-all'))$('#share-all').onclick=async()=>{for(const c of state.clues.filter(c=>!state.shared.some(x=>x.id===c.id)))await act('share',{id:c.id});};
+  if($('#copy'))$('#copy').onclick=async()=>{const url=new URL(location.origin);url.searchParams.set('room',state.code);try{await navigator.clipboard.writeText(url.href);toast('Invitation copied.');}catch{toast('Room code: '+state.code);}};
+  if($('#chat-form')){
+    $('#message').oninput=e=>draft.message=e.target.value;
+    $('#chat-form').onsubmit=e=>{e.preventDefault();if(draft.message.trim())act('message',{message:draft.message});};
+    $('#chat-log').scrollTop=atBottom?$('#chat-log').scrollHeight:scroll;
+  }
+  if($('#verdict-form')){
+    $('#suspect').onchange=e=>draft.suspect=e.target.value;$('#motive').onchange=e=>draft.motive=e.target.value;
+    app.querySelectorAll('[name=evidence]').forEach(box=>box.onchange=()=>{const checked=[...app.querySelectorAll('[name=evidence]:checked')];if(checked.length>2){box.checked=false;toast('Choose exactly two clues.');return;}draft.evidence=checked.map(x=>x.value);});
+    $('#verdict-form').onsubmit=e=>{e.preventDefault();if(draft.evidence.length!==2){toast('Choose two pieces of evidence.');return;}if(confirm('File this verdict? It cannot be changed.'))act('submit',{suspect:draft.suspect,motive:draft.motive,evidence:draft.evidence});};
+  }
+  if(focus&&document.getElementById(focus)){const el=document.getElementById(focus);el.focus({preventScroll:true});if(selection&&selection[0]!=null)el.setSelectionRange(...selection);}
+  updateClock();
+}
+function updateClock(){const el=$('#clock');if(!el||!state)return;if(!state.deadline){el.textContent='';return;}const sec=Math.max(0,Math.ceil((state.deadline-Date.now()-clockOffset)/1000));el.textContent=Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');}
+showIntro();if(pass)poll();setInterval(poll,1500);setInterval(updateClock,200);
+
+// The jukebox lives outside the changing game view, so rounds never interrupt the audio.
+const tracks=['rain-on-the-blinds','city-without-sleep','closing-time'];
+const music=$('#music'),selector=$('#track'),playButton=$('#music-play'),volume=$('#music-volume');
+let currentTrack=0;
+try{const saved=JSON.parse(localStorage.getItem('night-docket-music'));if(saved){currentTrack=Number.isInteger(saved.track)&&tracks[saved.track]?saved.track:0;if(typeof saved.volume==='number'&&saved.volume>=0&&saved.volume<=1)volume.value=saved.volume;}}catch{}
+function musicPrefs(){try{localStorage.setItem('night-docket-music',JSON.stringify({track:currentTrack,volume:Number(volume.value)}));}catch{}}
+function setTrack(index,play=false){currentTrack=(index+tracks.length)%tracks.length;selector.value=currentTrack;music.src='/music/'+tracks[currentTrack]+'.mp3';musicPrefs();if(play)music.play().catch(()=>toast('Music could not play. Press Play to try again.'));}
+function updateMusic(){const active=!music.paused;playButton.textContent=active?'Ⅱ':'▶';playButton.title=active?'Pause music':'Play music';playButton.setAttribute('aria-label',playButton.title);$('.jukebox').classList.toggle('playing',active);}
+music.volume=Number(volume.value);setTrack(currentTrack);
+playButton.onclick=()=>{if(music.paused)music.play().catch(()=>toast('Music unavailable.'));else music.pause();};
+$('#music-prev').onclick=()=>setTrack(currentTrack-1,!music.paused);
+$('#music-next').onclick=()=>setTrack(currentTrack+1,!music.paused);
+selector.onchange=()=>setTrack(Number(selector.value),!music.paused);
+volume.oninput=()=>{music.volume=Number(volume.value);musicPrefs();};
+music.addEventListener('play',updateMusic);music.addEventListener('pause',updateMusic);music.addEventListener('ended',()=>setTrack(currentTrack+1,true));
