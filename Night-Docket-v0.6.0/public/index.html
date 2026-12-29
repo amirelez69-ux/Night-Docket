@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#171817"><title>Night Docket | Camelot Studios</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="grain" aria-hidden="true"></div>
+<header class="mast"><a class="brand" href="/" aria-label="Night Docket home"><span class="mark">ND</span><span>NIGHT DOCKET</span></a><span class="studio">CAMELOT STUDIOS</span><button class="quiet hidden" id="leave">Leave room</button></header>
+<div class="jukebox" aria-label="Jukebox">
+  <div class="record" aria-hidden="true"><i></i></div>
+  <div class="jukebox-copy"><span>THE JUKEBOX</span><label class="sr-only" for="track">Select track</label><select id="track"><option value="0">Rain on the Blinds</option><option value="1">City Without Sleep</option><option value="2">Closing Time</option></select></div>
+  <div class="music-controls"><button id="music-prev" title="Previous track" aria-label="Previous track">◀</button><button id="music-play" title="Play music" aria-label="Play music">▶</button><button id="music-next" title="Next track" aria-label="Next track">▶▶</button><label for="music-volume" class="volume-label">Volume</label><input id="music-volume" type="range" min="0" max="1" step="0.05" value=".35"></div>
+  <audio id="music" preload="none"></audio>
+</div>
+<main id="app"></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<template id="intro">
+<section class="hero">
+
+<div class="intro-copy"><p class="eyebrow"><span class="on-air"></span> BELLWEATHER CITY • 1948–49</p><h1>NIGHT<br><em>DOCKET</em></h1><p class="tagline">Everybody has a story.<br>Somebody is lying.</p><p class="intro-detail">A competitive deduction game for 1–5 detectives. Gather your leads, compare evidence, and crack the case before your rivals do.</p></div>
+<div class="desk paper"><span class="paperclip" aria-hidden="true"></span><div class="stamp">CONFIDENTIAL</div><h2>Open an investigation</h2><label for="name">Detective name</label><input id="name" maxlength="30" placeholder="Your name" autocomplete="nickname"><label for="intro-case">Case file</label><select id="intro-case"><option value="random">Surprise me</option></select><button class="primary" id="solo">Investigate solo <span>→</span></button><button class="secondary" id="create">Host a room <span>+</span></button><div class="divider"><span></span> OR JOIN A ROOM <span></span></div><form id="join-form" class="join"><input id="code" maxlength="6" placeholder="ROOM CODE" aria-label="Room code" autocomplete="off"><button class="secondary" type="submit">Join →</button></form><p class="small">Private rooms · No accounts required</p></div>
+</section>
+<footer><span>8 ORIGINAL CASE FILES • 1–5 DETECTIVES</span><span>THE TRUTH DOESN'T SLEEP.</span></footer>
+</template>
+</body></html>
